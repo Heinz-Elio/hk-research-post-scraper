@@ -1,3 +1,4 @@
+import re
 import time
 from typing import List, Optional
 from urllib.parse import urljoin
@@ -24,93 +25,87 @@ from sources.base import (
 KEY = "HKU"
 NAME = "University of Hong Kong"
 
-# The listing repeats the same rows in tbody#recent-jobs-content. Only the
-# search-results table is read. Page size 500 returns the full board in one
-# response (about 400 rows); a "More Jobs" link is followed if the site caps it.
-_PAGE = "https://jobs.hku.hk/en/listing/?page={page}&page-items=500"
-_MAX_PAGES = 8
+# The old /en/listing/ table now redirects to PageUp's card-based search.
+_PAGE = "https://jobs.hku.hk/jobs/search?page={page}"
+_LISTING_SELECTOR = ".table-counts"
+_MAX_PAGES = 40
+_COUNTS = re.compile(r"Displaying\s+(\d+)\s*-\s*(\d+)\s+of\s+(\d+)\s+in total", re.I)
 
 
-def _jobs_from_table(soup: BeautifulSoup, base: str) -> Optional[List[tuple]]:
-    """Rows from the search-results table, or None when that table is missing."""
-    table = soup.select_one("tbody#search-results-content")
-    if table is None:
+def _jobs_from_cards(soup: BeautifulSoup, base: str) -> Optional[List[tuple]]:
+    """Keep the published requisition number so existing HKU IDs remain stable."""
+    if soup.select_one(_LISTING_SELECTOR) is None:
         return None
     jobs = []
-    seen = set()
-    for tr in table.select("tr"):
-        tds = tr.select("td")
-        if len(tds) < 4:
-            continue
-        link = tds[1].select_one("a.job-link")
-        if not link or not link.get("href"):
-            continue
-        job_num = safe_text(tds[0].select_one("span.job-externalJobNo"))
+    for card in soup.select(".job-search-results-card"):
+        link = card.select_one(".job-search-results-card-title a[href]")
+        job_num = safe_text(card.select_one(".job-component-requisition-identifier span"))
+        if not link or not job_num or not safe_text(link) or not link["href"]:
+            return None
         title = safe_text(link)
-        detail_url = urljoin(base, link.get("href") or "")
-        key = job_num or detail_url
-        if key in seen:
-            continue
-        seen.add(key)
-        dept = safe_text(tds[2])
-        close_el = tds[3].select_one("time")
-        close_raw = ""
-        if close_el:
-            close_raw = close_el.get("datetime") or safe_text(close_el)
+        detail_url = urljoin(base, link["href"])
+        dept = safe_text(card.select_one(".job-component-department span"))
+        close_raw = re.sub(
+            r"^Closing on:\s*", "",
+            safe_text(card.select_one(".job-component-closing-on span")), flags=re.I,
+        )
         jobs.append((job_num, title, dept, close_raw, detail_url))
     return jobs
 
 
-def scrape() -> List[dict]:
-    """https://jobs.hku.hk/en/listing/"""
+def _load_listing() -> Optional[List[tuple]]:
     base = "https://jobs.hku.hk"
-    posts: List[dict] = []
     collected = []
     seen_refs = set()
-    listed = 0
-    pages = 0
-    page = 1
-    while True:
-        soup = fetch(_PAGE.format(page=page), wait_for="tbody#search-results-content")
-        jobs = _jobs_from_table(soup, base) if soup else None
+    expected_total = None
+    # Some responses omit pagination links. The displayed range and total
+    # still tell us whether to request another page and verify what it returns.
+    for page in range(1, _MAX_PAGES + 1):
+        soup = fetch(_PAGE.format(page=page), wait_for=_LISTING_SELECTOR)
+        jobs = _jobs_from_cards(soup, base) if soup else None
         if jobs is None:
-            reason = f"page {page}: " + ("results table missing" if soup else "listing unavailable")
-            if not pages:
+            reason = f"page {page}: " + ("results cards or count missing" if soup else "listing unavailable")
+            if page == 1:
                 note_counts(KEY, 0, None, state="failed", reason=reason)
-                return posts
-            raise ListingFetchError(reason, pages=pages, listed=listed)
-        fresh = []
-        for job in jobs:
-            ref = job[0] or job[4]
-            if ref in seen_refs:
-                continue
-            seen_refs.add(ref)
-            fresh.append(job)
-        more = soup.select_one("a.more-link")
-        if not fresh and (pages or more):
-            raise ListingFetchError(f"page {page}: no new listing rows", pages=pages, listed=listed)
-        listed += len(jobs)
-        pages += 1
-        collected.extend(fresh)
-        if not more:
-            break
-        raw_next = more.get("data-page", "")
-        next_page = int(raw_next) if raw_next.isascii() and raw_next.isdecimal() else 0
-        if next_page != page + 1:
-            raise ListingFetchError(f"page {page}: invalid next page", pages=pages, listed=listed)
-        if next_page > _MAX_PAGES:
-            raise ListingFetchError(f"page {page}: pagination limit reached", pages=pages, listed=listed)
-        page = next_page
+                return None
+            raise ListingFetchError(reason, pages=page - 1, listed=len(collected))
+        count = _COUNTS.fullmatch(soup.select_one(_LISTING_SELECTOR).get_text(" ", strip=True))
+        if not count:
+            raise ListingFetchError(f"page {page}: invalid listing count", pages=page - 1, listed=len(collected))
+        start, end, total = map(int, count.groups())
+        refs = [job[0] for job in jobs]
+        if (
+            (expected_total is not None and expected_total != total)
+            or (total > 0 and (start != len(collected) + 1 or end < start or end > total))
+            or (total == 0 and (start != 0 or end != 0 or jobs))
+            or (total > 0 and len(jobs) != end - start + 1)
+            or len(set(refs)) != len(refs) or seen_refs.intersection(refs)
+        ):
+            raise ListingFetchError(f"page {page}: inconsistent listing range or IDs",
+                                    pages=page - 1, listed=len(collected))
+        expected_total = total
+        seen_refs.update(refs)
+        collected.extend(jobs)
+        if len(collected) == total:
+            return collected
         time.sleep(REQUEST_DELAY)
+    raise ListingFetchError("HKU pagination limit reached", pages=_MAX_PAGES, listed=len(collected))
 
+
+def scrape() -> List[dict]:
+    """https://jobs.hku.hk/jobs/search"""
+    posts: List[dict] = []
+    collected = _load_listing()
+    if collected is None:
+        return posts
     chosen = []
     for job_num, title, dept, close_raw, detail_url in collected:
         if not is_research_related(title, department=dept):
             continue
         chosen.append((job_num, title, dept, close_raw, detail_url))
 
-    print(f"  [HKU] {listed} listing rows, {len(chosen)} match the research filter")
-    note_counts(KEY, listed, len(chosen))
+    print(f"  [HKU] {len(collected)} listing rows, {len(chosen)} match the research filter")
+    note_counts(KEY, len(collected), len(chosen))
     listing_rows = [
         f"{ref}|{title}|{dept}|{close}|{detail}"
         for ref, title, dept, close, detail in chosen
@@ -127,7 +122,7 @@ def scrape() -> List[dict]:
         posts.append(
             make_post(
                 source=KEY,
-                ref=job_num or detail_url.rsplit("/", 2)[-2],
+                ref=job_num,
                 title=title,
                 url=detail_url,
                 content=content,

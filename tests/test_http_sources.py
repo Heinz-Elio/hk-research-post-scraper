@@ -115,7 +115,8 @@ def test_taleo_search_failure_is_none():
     "module, scrape, responses, reason",
     [
         ("taleo", scrape_cuhk,
-         [{"requisitionList": [{"contestNo": "A1"}], "pagingData": {"totalCount": 2}}, None],
+         [{"requisitionList": [{"contestNo": "A1"}],
+           "pagingData": {"totalCount": 2, "pageSize": 1, "currentPageNo": 1}}, None],
          "page 2"),
         ("hkbu", scrape_hkbu,
          [{"items": [{"requisitionList": [{"Id": "A1"}], "TotalJobsCount": 2}]}, None],
@@ -133,6 +134,47 @@ def test_paginated_apis_reject_incomplete_listings(module, scrape, responses, re
         scrape()
     assert error.value.pages == 1
     assert error.value.listed == 1
+
+
+def test_taleo_stops_at_last_advertised_page_with_unavailable_rows():
+    pages = {
+        1: {"requisitionList": [{"contestNo": "A1"}, {"contestNo": "A2"}],
+            "pagingData": {"totalCount": 8, "pageSize": 3, "currentPageNo": 1}},
+        2: {"requisitionList": [{"contestNo": "A4"}, {"contestNo": "A5"}, {"contestNo": "A6"}],
+            "pagingData": {"totalCount": 8, "pageSize": 3, "currentPageNo": 2}},
+        3: {"requisitionList": [{"contestNo": "A7"}],
+            "pagingData": {"totalCount": 8, "pageSize": 3, "currentPageNo": 3}},
+    }
+    requested = []
+
+    def fake(method, url, **kwargs):
+        page = kwargs["json_body"]["pageNo"]
+        requested.append(page)
+        return pages[page]
+
+    with patch("sources.taleo.api_request", side_effect=fake), patch("sources.taleo.time.sleep"):
+        rows = search_jobs("https://cuhk.taleo.net", "8115020119")
+    assert [row["contestNo"] for row in rows] == ["A1", "A2", "A4", "A5", "A6", "A7"]
+    assert requested == [1, 2, 3]
+
+
+@pytest.mark.parametrize("second_page, reason", [
+    ({"requisitionList": [{"contestNo": "A1"}],
+      "pagingData": {"totalCount": 2, "pageSize": 1, "currentPageNo": 2}}, "repeated"),
+    ({"requisitionList": [{"contestNo": "A2"}],
+      "pagingData": {"totalCount": 2, "pageSize": 1, "currentPageNo": 1}}, "inconsistent"),
+    ({"requisitionList": [],
+      "pagingData": {"totalCount": 2, "pageSize": 1, "currentPageNo": 2}}, "row count"),
+    ({"requisitionList": [{"contestNo": "A2"}],
+      "pagingData": {"totalCount": 3, "pageSize": 1, "currentPageNo": 2}}, "changed"),
+])
+def test_taleo_rejects_unverified_page_sequences(second_page, reason):
+    first = {"requisitionList": [{"contestNo": "A1"}],
+             "pagingData": {"totalCount": 2, "pageSize": 1, "currentPageNo": 1}}
+    with patch("sources.taleo.api_request", side_effect=[first, second_page]), \
+         patch("sources.taleo.time.sleep"), pytest.raises(ListingFetchError, match=reason) as error:
+        search_jobs("https://cuhk.taleo.net", "8115020119")
+    assert error.value.pages == 1 and error.value.listed == 1
 
 
 def test_cuhk_scrape_keeps_research_posts_in_any_discipline():

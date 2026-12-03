@@ -1,33 +1,35 @@
-"""HKU lists every job twice and paginates. Read one table and follow pages."""
+"""HKU's PageUp cards keep stable requisition IDs and verified page ranges."""
 
 import json
 from unittest.mock import patch
 
 from bs4 import BeautifulSoup
+import pytest
 
 import main
-from sources.hku import scrape
+
+from sources.base import ListingFetchError
+from sources.hku import _LISTING_SELECTOR, _load_listing, scrape
 
 
 def _row(ref, title, dept, when):
     return f"""
-    <tr>
-      <td><span class="job-externalJobNo">{ref}</span></td>
-      <td><a class="job-link" href="/en/job/{ref}/slug">{title}</a></td>
-      <td>{dept}</td>
-      <td><time datetime="{when}">{when}</time></td>
-    </tr>
+    <div class="job-search-results-card">
+      <h3 class="job-search-results-card-title"><a href="/jobs/job-{ref}">{title}</a></h3>
+      <li class="job-component-requisition-identifier"><span>{ref}</span></li>
+      <li class="job-component-department"><span>{dept}</span></li>
+      <li class="job-component-closing-on"><span>Closing on: {when}</span></li>
+    </div>
     """
 
 
-def _page(rows, more=""):
+def _page(rows, *, start, total):
     body = "\n".join(rows)
+    end = start + len(rows) - 1 if rows else 0
     return f"""
     <html><body>
-      <table><tbody id="search-results-content">{body}</tbody></table>
-      {more}
-      <table><tbody id="recent-jobs-content">{body}</tbody></table>
-      {more}
+      <div class="table-counts"><p>Displaying <b>{start}&nbsp;-&nbsp;{end}</b> of <b>{total}</b> in total</p></div>
+      {body}
     </body></html>
     """
 
@@ -37,20 +39,22 @@ PAGE_1 = _page(
         _row("537730", "Clerk II (holding the functional title of Executive Assistant)", "Faculty of Arts", "2026-11-30"),
         _row("537812", "Post-doctoral Fellow in the Department of Sociology", "Department of Sociology", "2026-12-15"),
     ],
-    more='<a class="more-link" data-page="2" href="/en/listing/?page=2">More Jobs</a>',
+    start=1, total=3,
 )
 PAGE_2 = _page(
     [
-        _row("537812", "Post-doctoral Fellow in the Department of Sociology", "Department of Sociology", "2026-12-15"),
         _row("537776", "Senior Research Assistant in Dermatology", "School of Clinical Medicine", "2026-12-22"),
-    ]
+    ], start=3, total=3,
 )
 
 
-def test_hku_dedupes_the_two_tables_and_follows_pages():
+def test_hku_reads_all_advertised_cards_even_without_next_link():
+    requested = []
+
     def fake_fetch(url, timeout=25, retry=3, wait_for=None):
-        if "listing" in url:
-            assert wait_for == "tbody#search-results-content"
+        requested.append(url)
+        if "/jobs/search" in url:
+            assert wait_for == _LISTING_SELECTOR
         html = PAGE_1 if "page=1" in url else PAGE_2
         return BeautifulSoup(html, "lxml")
 
@@ -62,9 +66,11 @@ def test_hku_dedupes_the_two_tables_and_follows_pages():
     ids = [post["id"] for post in posts]
     assert ids == ["HKU_537812", "HKU_537776"]
     assert all(post["date_type"] == "deadline" for post in posts)
+    assert all("/jobs/job-" in post["url"] for post in posts)
+    assert sum("/jobs/search?page=2" in url for url in requested) == 1
 
 
-def test_hku_missing_table_does_not_store_a_hash(tmp_path, monkeypatch):
+def test_hku_missing_cards_does_not_store_a_hash(tmp_path, monkeypatch):
     monkeypatch.setattr("sources.base._LISTING_HASH_PATH", tmp_path / "listing_hashes.json")
     empty = BeautifulSoup("<html><body><p>Sign in</p></body></html>", "lxml")
     with patch("sources.hku.fetch", return_value=empty), \
@@ -73,6 +79,29 @@ def test_hku_missing_table_does_not_store_a_hash(tmp_path, monkeypatch):
         assert scrape() == []
     finish.assert_not_called()
     assert not (tmp_path / "listing_hashes.json").exists()
+
+
+@pytest.mark.parametrize("second_page", [
+    PAGE_1,
+    PAGE_2.replace("537776", "537812"),
+    PAGE_2.replace("of <b>3</b>", "of <b>4</b>"),
+    "<div class='table-counts'>Displaying 3 - 3 of 3 in total</div>",
+])
+def test_hku_rejects_repeated_changed_or_missing_cards(second_page):
+    with patch("sources.hku.fetch", side_effect=[
+        BeautifulSoup(PAGE_1, "lxml"), BeautifulSoup(second_page, "lxml"),
+    ]), patch("sources.hku.time.sleep"), pytest.raises(ListingFetchError) as error:
+        _load_listing()
+    assert error.value.pages == 1
+    assert error.value.listed == 2
+
+
+def test_hku_page_cap_does_not_verify_incomplete_listing():
+    with patch("sources.hku.fetch", return_value=BeautifulSoup(PAGE_1, "lxml")), \
+         patch("sources.hku._MAX_PAGES", 1), patch("sources.hku.time.sleep"), \
+         pytest.raises(ListingFetchError, match="pagination limit") as error:
+        _load_listing()
+    assert error.value.pages == 1 and error.value.listed == 2
 
 
 def test_hku_fetch_history_and_incomplete_listing_preserve_posts(tmp_path, monkeypatch, capsys):
@@ -86,7 +115,7 @@ def test_hku_fetch_history_and_incomplete_listing_preserve_posts(tmp_path, monke
     details = []
 
     def fake_fetch(url, **kwargs):
-        if "/listing/" in url:
+        if "/jobs/search" in url:
             page = 1 if "page=1" in url else 2
             return BeautifulSoup(pages[page], "lxml") if page in pages else None
         details.append(url)

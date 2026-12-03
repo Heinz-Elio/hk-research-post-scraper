@@ -11,10 +11,10 @@ from __future__ import annotations
 
 import re
 import time
-from typing import List, Optional
+from typing import List, NoReturn, Optional
 from urllib.parse import quote, unquote
 
-from sources.base import REQUEST_DELAY, CountedListing, api_request, html_to_text
+from sources.base import REQUEST_DELAY, ListingFetchError, api_request, html_to_text
 
 _MAX_PAGES = 40
 
@@ -47,13 +47,21 @@ def detail_url(host: str, section: str, contest_no: str, lang: str = "en") -> st
 
 
 def search_jobs(host: str, portal: str, lang: str = "en") -> Optional[List[dict]]:
-    """Every requisition row, paging until ``totalCount`` is reached.
+    """Read every advertised page, even when fewer rows are returned.
 
-    Returns None when the first request returns no response.
+    CUHK can return fewer rows than totalCount over the advertised pages.
+    Going past the last page repeats that page, so stop at the page boundary.
     """
     url = search_url(host, portal, lang=lang)
     headers = {"Content-Type": "application/json", "tz": "GMT+08:00"}
-    listing = CountedListing("contestNo")
+    collected: List[dict] = []
+    seen = set()
+    expected_total = None
+    expected_size = None
+
+    def fail(reason: str) -> NoReturn:
+        raise ListingFetchError(reason, pages=page - 1, listed=len(collected))
+
     for page in range(1, _MAX_PAGES + 1):
         body = dict(_SEARCH_BODY)
         body["pageNo"] = page
@@ -61,13 +69,39 @@ def search_jobs(host: str, portal: str, lang: str = "en") -> Optional[List[dict]
         if data is None and page == 1:
             return None
         if not isinstance(data, dict):
-            listing.fail(f"page {page}: Taleo listing unavailable or invalid")
+            fail(f"page {page}: Taleo listing unavailable or invalid")
         paging = data.get("pagingData")
-        total = paging.get("totalCount") if isinstance(paging, dict) else None
-        if listing.add_page(data.get("requisitionList"), total, f"page {page}"):
-            return listing.rows
+        try:
+            total = int(str(paging["totalCount"]))
+            page_size = int(str(paging["pageSize"]))
+            current_page = int(str(paging["currentPageNo"]))
+        except (KeyError, TypeError, ValueError):
+            fail(f"page {page}: invalid or missing Taleo pagination metadata")
+        if total < 0 or page_size <= 0 or current_page != page:
+            fail(f"page {page}: inconsistent Taleo pagination metadata")
+        if expected_total is not None and (total != expected_total or page_size != expected_size):
+            fail(f"page {page}: Taleo pagination changed during the scrape")
+        expected_total, expected_size = total, page_size
+        rows = data.get("requisitionList")
+        if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+            fail(f"page {page}: invalid Taleo listing rows")
+        if len(rows) > page_size or len(collected) + len(rows) > total or (not rows and total):
+            fail(f"page {page}: unexpected Taleo listing row count")
+        ids = [str(row.get("contestNo") or "") for row in rows]
+        if any(not ref for ref in ids) or len(set(ids)) != len(ids) or seen.intersection(ids):
+            fail(f"page {page}: missing or repeated Taleo listing IDs")
+        seen.update(ids)
+        collected.extend(rows)
+        if page * page_size >= total:
+            if len(collected) != total:
+                print(f"  [Taleo] read all {page} pages: {len(collected)} available rows "
+                      f"({total} advertised slots)")
+            return collected
         time.sleep(REQUEST_DELAY)
-    listing.fail(f"Taleo pagination limit reached ({_MAX_PAGES} pages)")
+    raise ListingFetchError(
+        f"Taleo pagination limit reached ({_MAX_PAGES} pages)",
+        pages=_MAX_PAGES, listed=len(collected),
+    )
 
 
 def _unescape(value: str) -> str:

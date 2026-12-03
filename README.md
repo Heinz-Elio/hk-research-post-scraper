@@ -42,7 +42,7 @@ After Pages is on, the site is typically:
 
 | Key | University | Notes |
 |-----|------------|--------|
-| HKU | University of Hong Kong | Table + department |
+| HKU | University of Hong Kong | Paginated PageUp cards + department |
 | PolyU | PolyU | Research table: dept + project |
 | CityU | CityU | Research positions + dept |
 | CUHK | CUHK | Taleo REST; department/unit |
