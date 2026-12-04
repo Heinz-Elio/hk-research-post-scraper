@@ -1,0 +1,25 @@
+# Local autofill configuration (copied to .autofill_local/config.yaml by `python apply.py --init`)
+
+# Local folder synced by Google Drive for Desktop (contains profile.yaml, CV.pdf, etc.)
+drive_dir: "G:/My Drive/JobApply"
+
+# Optional override if profile.yaml is stored outside drive_dir
+# profile_path: "./profile.yaml"
+
+# Path to shortlist.json exported from https://heinz-elio.github.io/hk-research-post-scraper/
+shortlist_path: "./shortlist.json"
+
+# Persistent browser profile keeps university ATS logins (Taleo, PageUp, Oracle, etc.)
+browser_profile_dir: "./browser_profile"
+
+# Optional browser channel: "chrome", "msedge", or leave null for auto-detection
+browser_channel: null
+
+# Zero-cost offline LLM settings for unknown fields and open-ended drafts
+llm:
+  # "ollama" (recommended), "transformers", or "none" (rules + interactive prompt only)
+  backend: "ollama"
+  model: "qwen2.5:7b"
+  ollama_url: "http://localhost:11434"
+  timeout_sec: 45
+  max_new_tokens: 350

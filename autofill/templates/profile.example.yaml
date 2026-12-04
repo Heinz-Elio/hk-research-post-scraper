@@ -1,0 +1,56 @@
+# Place this file as profile.yaml inside your Google Drive synced folder (drive_dir)
+
+personal:
+  title: "Mr"
+  first_name: "Tai Man"
+  last_name: "Chan"
+  full_name: "Chan Tai Man"
+  chinese_name: "陳大文"
+  email: "taiman.chan@example.com"
+  phone: "+852 9123 4567"
+  address: "123 Example Road, Kowloon"
+  city: "Hong Kong"
+  country: "Hong Kong"
+  nationality: "Chinese (Hong Kong)"
+  hk_work_authorized: "Yes"
+  require_visa: "No"
+
+links:
+  linkedin: "https://www.linkedin.com/in/example"
+  github: "https://github.com/example"
+  scholar: ""
+  orcid: ""
+  website: ""
+
+education:
+  - degree: "Master of Science"
+    institution: "The University of Hong Kong"
+    major: "Computer Science"
+    gpa: "3.8/4.0"
+    graduation_year: "2025"
+
+experience:
+  current_title: "Research Assistant"
+  current_employer: "Example Lab"
+  years: "2"
+
+availability:
+  notice_period: "1 month"
+  earliest_start: "2027-01-01"
+
+compensation:
+  expected_salary: "Negotiable"
+
+application:
+  referral_source: "University Career Website"
+  consent: "Yes"
+
+# Optional explicit file paths (relative to drive_dir). Files matching CV/CoverLetter/Transcript
+# in drive_dir are also auto-discovered automatically.
+documents:
+  cv: "CV.pdf"
+  cover_letter: ""
+  transcript: ""
+  certificate: ""
+  reference: ""
+  publication: ""

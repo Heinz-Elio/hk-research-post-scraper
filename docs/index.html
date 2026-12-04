@@ -387,6 +387,12 @@
         <button class="chip" type="button" id="copy-filter-link" aria-describedby="filter-link-status">Copy filter link</button>
         <span class="meta" id="filter-link-status" role="status">Excludes search and personal filters.</span>
       </div>
+      <div>
+        <button class="chip" type="button" id="export-shortlist">Export shortlist</button>
+        <button class="chip" type="button" id="import-applied">Import applied</button>
+        <input type="file" id="import-applied-file" accept=".json,application/json" hidden />
+        <span class="meta" id="shortlist-io-status" role="status"></span>
+      </div>
     </div>
     <div>
       <span id="domains-label">Domains</span>
@@ -1144,6 +1150,83 @@
         status.textContent = "Filter link copied. Search and personal filters were not included.";
       } catch (err) {
         status.textContent = "Could not copy the filter link.";
+      }
+    });
+
+    document.getElementById("export-shortlist").addEventListener("click", () => {
+      const status = document.getElementById("shortlist-io-status");
+      if (shortlist.size === 0) {
+        status.textContent = "No shortlisted posts to export.";
+        return;
+      }
+      const byId = new Map(allPosts.map((p) => [p.id, p]));
+      const posts = [...shortlist].map((id) => {
+        const p = byId.get(id);
+        if (!p) return { id, missing_from_feed: true };
+        return {
+          id: p.id,
+          title: p.title || "",
+          url: p.url || "",
+          source: p.source || "",
+          department: p.department || null,
+          project: p.project || null,
+          close_date: p.close_date || null,
+          date_type: p.date_type || null,
+          work_type: p.work_type || null,
+          min_degree: p.min_degree || null,
+          summary: p.summary || ""
+        };
+      });
+      const payload = {
+        exported_at: new Date().toISOString(),
+        count: posts.length,
+        posts
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+      const href = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = href;
+      a.download = "shortlist.json";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(href);
+      status.textContent = `Exported ${posts.length} shortlisted post${posts.length === 1 ? "" : "s"}.`;
+    });
+
+    const appliedInput = document.getElementById("import-applied-file");
+    document.getElementById("import-applied").addEventListener("click", () => {
+      appliedInput.value = "";
+      appliedInput.click();
+    });
+    appliedInput.addEventListener("change", async () => {
+      const status = document.getElementById("shortlist-io-status");
+      const file = appliedInput.files && appliedInput.files[0];
+      if (!file) return;
+      try {
+        const parsed = JSON.parse(await file.text());
+        let ids = [];
+        if (Array.isArray(parsed)) {
+          ids = parsed.map((item) => (typeof item === "string" ? item : item && item.id)).filter(Boolean);
+        } else if (parsed && Array.isArray(parsed.applied)) {
+          ids = parsed.applied.filter((id) => typeof id === "string" && id);
+        } else if (parsed && Array.isArray(parsed.posts)) {
+          ids = parsed.posts
+            .filter((item) => item && item.id && (!item.status || item.status === "applied"))
+            .map((item) => item.id);
+        }
+        let added = 0;
+        ids.forEach((id) => {
+          if (!applied.has(id)) {
+            applied.add(id);
+            added += 1;
+          }
+        });
+        saveSets();
+        render();
+        status.textContent = `Imported ${ids.length} applied ID${ids.length === 1 ? "" : "s"} (${added} new).`;
+      } catch (err) {
+        status.textContent = "Could not parse applied JSON file.";
       }
     });
 
