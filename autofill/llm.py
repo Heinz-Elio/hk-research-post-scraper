@@ -52,6 +52,22 @@ class LocalLLMClient:
     def disabled_reason(self) -> Optional[str]:
         return self._disabled_reason
 
+    def probe(self) -> bool:
+        """Fast startup check so an offline Ollama daemon never stalls form filling."""
+        if self.config.backend == "none":
+            return False
+        if self.config.backend != "ollama":
+            return self.available
+        base_url = self.config.ollama_url.replace("://localhost:", "://127.0.0.1:")
+        try:
+            resp = requests.get(f"{base_url}/api/tags", timeout=1.5)
+            resp.raise_for_status()
+            self.config.ollama_url = base_url
+            return True
+        except requests.RequestException as exc:
+            self._disabled_reason = f"Ollama not reachable ({exc})"
+            return False
+
     def chat(self, system_prompt: str, user_prompt: str, expect_json: bool = False) -> Optional[str]:
         """Send a prompt to the configured local backend, returning text or None."""
         if not self.available:

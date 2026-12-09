@@ -11,8 +11,9 @@ import yaml
 
 from autofill.config import LLMConfig, load_config
 from autofill.llm import LocalLLMClient, extract_json_object
-from autofill.mapper import DomainFieldCache, FormField, domain_cache_key, match_option, resolve_page_fields
+from autofill.mapper import DomainFieldCache, FieldResolution, FormField, domain_cache_key, match_option, resolve_page_fields
 from autofill.profile import load_applicant_bundle
+from autofill.runner import ActionButton, PageInspection, classify_action_buttons, page_state_signature, should_auto_advance
 from autofill.shortlist import JobTarget, load_applied_ids, load_shortlist, record_application_status
 
 
@@ -175,8 +176,55 @@ def test_ollama_offline_degrades_gracefully(monkeypatch: pytest.MonkeyPatch):
     def _fail(*args, **kwargs):
         raise req.ConnectionError("Connection refused")
 
+    monkeypatch.setattr(req, "get", _fail)
     monkeypatch.setattr(req, "post", _fail)
+    llm_probe = LocalLLMClient(LLMConfig(backend="ollama"))
+    assert not llm_probe.probe()
+    assert not llm_probe.available
+
     llm = LocalLLMClient(LLMConfig(backend="ollama"))
     assert llm.chat("sys", "usr") is None
     assert not llm.available
     assert "Ollama unavailable" in (llm.disabled_reason or "")
+
+
+def test_button_classification_and_auto_advance():
+    buttons = [
+        ActionButton(bid="b0_0", text="Previous", tag="button", frame_index=0),
+        ActionButton(bid="b0_1", text="Continue", tag="button", frame_index=0),
+        ActionButton(bid="b0_2", text="Save and Continue", tag="button", frame_index=0),
+    ]
+    has_submit, next_btn, apply_btn = classify_action_buttons(buttons)
+    assert not has_submit
+    assert next_btn is not None and next_btn.text == "Save and Continue"
+    assert apply_btn is None
+
+    submit_buttons = [
+        ActionButton(bid="b0_0", text="Back", tag="button", frame_index=0),
+        ActionButton(bid="b0_1", text="Submit Application", tag="button", frame_index=0),
+    ]
+    has_submit2, next_btn2, _ = classify_action_buttons(submit_buttons)
+    assert has_submit2
+    assert next_btn2 is None
+
+    fields = [FormField(uid="f0_0", tag="input", input_type="text", label="First Name", required=True)]
+    ok_res = [FieldResolution(uid="f0_0", status="matched", value="Ming Wai")]
+    insp = PageInspection(
+        fields=fields,
+        frame_map={},
+        has_submit=False,
+        next_button=next_btn,
+        apply_button=None,
+        mailto_links=[],
+        blocked_cue=False,
+    )
+    sig = page_state_signature("https://example.com/step1", fields)
+
+    assert should_auto_advance(insp, ok_res, fields, [], dry_run=False, already_attempted_sig=None, current_sig=sig)
+    # Prevent loop if clicking Save & Continue left page unchanged.
+    assert not should_auto_advance(insp, ok_res, fields, [], dry_run=False, already_attempted_sig=sig, current_sig=sig)
+    # Pause when a required field is missing or an LLM draft needs review.
+    missing_res = [FieldResolution(uid="f0_0", status="missing")]
+    assert not should_auto_advance(insp, missing_res, fields, [], dry_run=False, already_attempted_sig=None, current_sig=sig)
+    draft_res = [FieldResolution(uid="f0_0", status="llm_draft", value="Draft")]
+    assert not should_auto_advance(insp, draft_res, fields, [], dry_run=False, already_attempted_sig=None, current_sig=sig)

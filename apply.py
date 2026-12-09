@@ -61,6 +61,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.shortlist:
         cfg.shortlist_path = args.shortlist
 
+    if not args.list:
+        _CONSOLE.print("[dim][init] 載入設定與 Google Drive 資料夾...[/dim]")
     bundle = load_applicant_bundle(drive_dir=cfg.drive_dir, profile_path=cfg.profile_path)
     explicit_ids = [s.strip() for s in args.ids.split(",") if s.strip()] if args.ids else None
     jobs = load_shortlist(
@@ -72,6 +74,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     if not args.include_applied:
         applied_ids = load_applied_ids(cfg.applied_path)
         jobs = [j for j in jobs if j.id not in applied_ids]
+    if not args.list:
+        _CONSOLE.print(f"[dim][init] 待申請職缺：{len(jobs)} 筆，附件：{len(bundle.documents)} 個[/dim]")
 
     if args.list:
         summary = {
